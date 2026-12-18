@@ -16,6 +16,7 @@ import {
   type PublicInsightPost,
 } from "./posts";
 import {
+  backfillLegacyInsightImages,
   expressRequestToWebRequest,
   handleGodaddyApi,
   sendWebResponse,
@@ -113,6 +114,7 @@ async function startServer() {
     BLOG_LOGIN_PASSWORD_HASH: process.env.BLOG_LOGIN_PASSWORD_HASH,
     mediaDirectory: path.join(dataDirectory, "media"),
   };
+  await backfillLegacyInsightImages(apiEnvironment);
 
   console.log(`Persistent application data: ${dataDirectory}`);
   if (

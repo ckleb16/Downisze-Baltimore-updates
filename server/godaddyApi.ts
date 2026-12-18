@@ -1,6 +1,6 @@
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { createReadStream } from "node:fs";
-import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { exportSignups, saveSignup, signupSummary } from "./signupLists";
@@ -54,6 +54,41 @@ async function limitedBody(request: Request, limit: number) {
 type ApiEnvironment = PublisherAuthEnv & {
   mediaDirectory: string;
 };
+
+export async function backfillLegacyInsightImages(env: ApiEnvironment) {
+  const rows = (await env.DB.prepare(
+    "SELECT id, size FROM insight_images WHERE image_data IS NULL",
+  ).all<{ id: string; size: number }>()).results;
+  let copied = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    if (!/^[a-f0-9-]{36}$/.test(row.id) || row.size < 1 || row.size > MAX_IMAGE_BYTES) {
+      skipped++;
+      continue;
+    }
+    const filename = path.join(env.mediaDirectory, row.id);
+    try {
+      const fileStats = await stat(filename);
+      if (!fileStats.isFile() || fileStats.size !== row.size) {
+        skipped++;
+        continue;
+      }
+      const bytes = await readFile(filename);
+      if (bytes.byteLength !== row.size) {
+        skipped++;
+        continue;
+      }
+      await env.DB.prepare(
+        "UPDATE insight_images SET image_data = ? WHERE id = ? AND image_data IS NULL",
+      ).bind(bytes as unknown as ArrayBuffer, row.id).run();
+      copied++;
+    } catch (error) {
+      console.warn("Could not migrate a legacy article image", row.id, error instanceof Error ? error.message : "Unknown error");
+      skipped++;
+    }
+  }
+  if (rows.length) console.log(`Legacy article images: ${copied} copied into the database, ${skipped} skipped.`);
+}
 
 function jsonResponse(payload: unknown, request: Request, status = 200) {
   return new Response(
@@ -172,19 +207,11 @@ async function uploadInsightImage(request: Request, env: ApiEnvironment) {
   }
 
   const id = crypto.randomUUID();
-  await mkdir(env.mediaDirectory, { recursive: true });
-  const target = path.join(env.mediaDirectory, id);
-  await writeFile(target, bytes, { flag: "wx" });
-  try {
-    await env.DB.prepare(
-      "INSERT INTO insight_images (id, content_type, size, created_at) VALUES (?, ?, ?, ?)",
-    )
-      .bind(id, verifiedType, bytes.length, Date.now())
-      .run();
-  } catch (error) {
-    await unlink(target).catch(() => undefined);
-    throw error;
-  }
+  await env.DB.prepare(
+    "INSERT INTO insight_images (id, content_type, size, created_at, image_data) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(id, verifiedType, bytes.length, Date.now(), Buffer.from(bytes) as unknown as ArrayBuffer)
+    .run();
   return jsonResponse({ url: `/media/insights/${id}` }, request, 201);
 }
 
@@ -510,15 +537,23 @@ export async function serveInsightImage(
     if (!user) return res.sendStatus(404);
   }
 
+  const stored = await env.DB.prepare(
+    "SELECT image_data FROM insight_images WHERE id = ?",
+  )
+    .bind(id)
+    .first<{ image_data: Uint8Array | ArrayBuffer | null }>();
+  const imageData = stored?.image_data == null ? null : Buffer.from(stored.image_data);
   const filename = path.join(env.mediaDirectory, id);
-  let fileStats;
-  try {
-    fileStats = await stat(filename);
-  } catch {
-    return res.sendStatus(404);
-  }
-  if (!fileStats.isFile() || fileStats.size !== metadata.size) {
-    return res.sendStatus(404);
+  if (imageData) {
+    if (imageData.byteLength !== metadata.size) return res.sendStatus(404);
+  } else {
+    let fileStats;
+    try {
+      fileStats = await stat(filename);
+    } catch {
+      return res.sendStatus(404);
+    }
+    if (!fileStats.isFile() || fileStats.size !== metadata.size) return res.sendStatus(404);
   }
 
   res.setHeader("Content-Type", metadata.content_type);
@@ -530,6 +565,7 @@ export async function serveInsightImage(
   );
   res.setHeader("ETag", `\"${id}-${metadata.size}\"`);
   if (req.method === "HEAD") return res.end();
+  if (imageData) return res.end(imageData);
   createReadStream(filename).pipe(res);
 }
 

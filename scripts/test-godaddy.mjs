@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, scryptSync } from 'node:crypto';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 // Test the real production server with disposable credentials and storage.
 const dataDirectory = await mkdtemp(path.join(tmpdir(), 'downsize-godaddy-'));
@@ -56,6 +58,7 @@ try {
   const upload = await request('/api/admin/images', { method: 'POST', headers: { Origin: origin, 'X-Downsize-Publisher': '1', Cookie: cookie }, body: image });
   equal(upload.status, 201, 'Upload');
   const imageUrl = (await upload.json()).url;
+  equal(existsSync(path.join(dataDirectory, 'media', imageUrl.split('/').at(-1))), false, 'New image has no separate media file');
   equal((await request(imageUrl)).status, 404, 'Unpublished image private');
   equal((await request(imageUrl, { headers: { Cookie: cookie } })).status, 200, 'Image preview');
   const input = { title: 'Production smoke test', slug: 'production-smoke-test', excerpt: 'Disposable test article.', body: `![Test image](${imageUrl})`, status: 'draft', publishedAt: null };
@@ -77,6 +80,34 @@ try {
   equal((await request('/api/posts/' + post.slug)).status, 200, 'Article persists after restart');
   equal((await request(imageUrl)).status, 200, 'Upload persists after restart');
   equal((await request('/api/admin/session', { headers: { Cookie: cookie } })).status, 200, 'Session persists after restart');
+  await stop();
+  const restoredDataDirectory = await mkdtemp(path.join(tmpdir(), 'downsize-godaddy-restored-'));
+  const checkpoint = new DatabaseSync(path.join(dataDirectory, 'content.sqlite'));
+  checkpoint.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  checkpoint.close();
+  await copyFile(path.join(dataDirectory, 'content.sqlite'), path.join(restoredDataDirectory, 'content.sqlite'));
+  equal(existsSync(path.join(restoredDataDirectory, 'media')), false, 'Database-only restore contains no media directory');
+  environment.APP_DATA_DIR = restoredDataDirectory;
+  await start();
+  equal((await request('/api/posts/' + post.slug)).status, 200, 'Article survives database-only restore');
+  const restoredImage = await request(imageUrl);
+  equal(restoredImage.status, 200, 'Image survives database-only restore');
+  assert.deepEqual(Buffer.from(await restoredImage.arrayBuffer()), await readFile('client/public/media-thumbnails/pbs-empowering-seniors.jpg')); checks++;
+  const legacyId = crypto.randomUUID();
+  const legacyUrl = '/media/insights/' + legacyId;
+  const legacyBytes = await readFile('client/public/media-thumbnails/pbs-empowering-seniors.jpg');
+  await mkdir(path.join(restoredDataDirectory, 'media'), { recursive: true });
+  await writeFile(path.join(restoredDataDirectory, 'media', legacyId), legacyBytes);
+  const legacyDb = new DatabaseSync(path.join(restoredDataDirectory, 'content.sqlite'));
+  legacyDb.prepare('INSERT INTO insight_images (id, content_type, size, created_at) VALUES (?, ?, ?, ?)')
+    .run(legacyId, 'image/jpeg', legacyBytes.byteLength, Date.now());
+  equal(legacyDb.prepare('SELECT image_data FROM insight_images WHERE id = ?').get(legacyId).image_data, null, 'Legacy row has no database BLOB');
+  legacyDb.close();
+  const legacyPost = await request('/api/admin/posts', mutation({ ...input, title: 'Legacy image test', slug: 'legacy-image-test', body: `![Legacy image](${legacyUrl})`, status: 'published', publishedAt: new Date(Date.now() - 1000).toISOString() }));
+  equal(legacyPost.status, 201, 'Publish legacy image article');
+  const legacyResponse = await request(legacyUrl);
+  equal(legacyResponse.status, 200, 'Existing file-backed image remains public');
+  assert.deepEqual(Buffer.from(await legacyResponse.arrayBuffer()), legacyBytes); checks++;
   equal((await request('/api/admin/posts/' + post.id, mutation(undefined, 'DELETE'))).status, 200, 'Trash article');
   equal((await request('/api/posts/' + post.slug)).status, 404, 'Trashed article private');
   equal((await request(imageUrl)).status, 404, 'Trashed article image private');

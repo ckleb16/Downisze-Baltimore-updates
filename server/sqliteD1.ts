@@ -19,6 +19,21 @@ type NativeDatabase = {
   close(): void;
 };
 
+function checkpointCommittedWrites(database: NativeDatabase) {
+  try {
+    const result = database.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as
+      | { busy: number; log: number; checkpointed: number }
+      | undefined;
+    if (!result || result.busy !== 0 || result.log > result.checkpointed) {
+      console.warn("Application database checkpoint incomplete; keep the WAL sidecar file with the database.");
+    }
+  } catch (error) {
+    // The transaction has committed. Keep its API response successful and let
+    // the next write retry the checkpoint instead of encouraging a duplicate.
+    console.warn("Application database checkpoint deferred; keep the WAL sidecar file with the database.", error);
+  }
+}
+
 class SqliteD1Statement {
   private readonly database: NativeDatabase;
   readonly query: string;
@@ -66,13 +81,16 @@ class SqliteD1Statement {
     return this.runSync();
   }
 
-  runSync() {
+  runSync(checkpointAfterCommit = true) {
     const statement = this.database.prepare(this.query);
     if (/\bRETURNING\b/i.test(this.query)) {
       const results = statement.all(...this.values);
       const changes = this.database
         .prepare("SELECT changes() AS changes")
         .get() as { changes: number | bigint };
+      if (checkpointAfterCommit && Number(changes.changes) > 0) {
+        checkpointCommittedWrites(this.database);
+      }
       return {
         success: true,
         results,
@@ -89,6 +107,9 @@ class SqliteD1Statement {
     }
 
     const result = statement.run(...this.values);
+    if (checkpointAfterCommit && Number(result.changes) > 0) {
+      checkpointCommittedWrites(this.database);
+    }
     return {
       success: true,
       results: [],
@@ -118,19 +139,23 @@ class SqliteD1Database {
 
   async batch(statements: D1PreparedStatement[]) {
     this.database.exec("BEGIN IMMEDIATE");
+    let results: D1Result[];
     try {
-      const results = statements.map((statement) => {
+      results = statements.map((statement) => {
         if (!(statement instanceof SqliteD1Statement)) {
           throw new Error("Unsupported database statement.");
         }
-        return statement.runSync();
+        return statement.runSync(false);
       });
       this.database.exec("COMMIT");
-      return results as D1Result[];
     } catch (error) {
       this.database.exec("ROLLBACK");
       throw error;
     }
+    if (results.some((result) => result.meta.changed_db)) {
+      checkpointCommittedWrites(this.database);
+    }
+    return results;
   }
 
   async exec(query: string) {
@@ -153,6 +178,7 @@ const MIGRATIONS = [
   "0002_superb_boom_boom.sql",
   "0003_sweet_the_initiative.sql",
   "0004_signup_lists.sql",
+  "0005_insight_image_blob.sql",
 ] as const;
 
 function migrationSql(filename: string) {
@@ -216,9 +242,13 @@ export function openApplicationDatabase(dataDirectory: string) {
   const database = new DatabaseSync(
     path.join(dataDirectory, "content.sqlite"),
   ) as unknown as NativeDatabase;
-  database.exec("PRAGMA journal_mode = WAL");
-  database.exec("PRAGMA foreign_keys = ON");
   database.exec("PRAGMA busy_timeout = 5000");
+  database.exec("PRAGMA journal_mode = WAL");
+  // Request a checkpoint after each commit when readers permit. A deployment
+  // that copies only content.sqlite cannot recover transactions left in -wal.
+  database.exec("PRAGMA wal_autocheckpoint = 1");
+  database.exec("PRAGMA foreign_keys = ON");
   applyMigrations(database);
+  checkpointCommittedWrites(database);
   return new SqliteD1Database(database) as unknown as D1Database;
 }

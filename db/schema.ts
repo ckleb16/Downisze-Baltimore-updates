@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const insightPosts = sqliteTable(
   "insight_posts",
@@ -58,6 +58,7 @@ export const insightImages = sqliteTable("insight_images", {
   contentType: text("content_type").notNull(),
   size: integer("size").notNull(),
   createdAt: integer("created_at").notNull(),
+  imageData: blob("image_data", { mode: "buffer" }),
 });
 
 export const publisherSessions = sqliteTable("publisher_sessions", {
