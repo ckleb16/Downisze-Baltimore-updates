@@ -45,6 +45,10 @@ On GoDaddy, article content, publisher sessions, revisions, recovery drafts, cre
 
 The first start automatically applies the SQLite migrations and installs the sample article. No manual database import is required.
 
+The Shirley article and its photo are included in the release. The recovery migration adds the article at `/insights-advice/exploring-independent-living-baltimore` if that address is unused. It preserves an existing article, including its publication state.
+
+GoDaddy File Manager also identifies `/private` as durable, nonpublic storage intended for SQLite. For an existing installation, keep the current `APP_DATA_DIR` until the full database and legacy media have been backed up and migrated together. Pointing the app at an empty directory creates a new database and leaves existing sign-ups and publisher data behind.
+
 Articles already created in a separate Cloudflare/Sites deployment are not automatically transferred. Export those posts and media before retiring the old deployment. Verify that a saved draft and uploaded image survive a GoDaddy restart and code redeployment, and maintain a backup of the persistent directory.
 
 Hosting requirements: [GoDaddy Node.js app requirements](https://developer.godaddy.com/en/docs/api-users/hosting/app-requirements) and [GitHub deployment and persistent files](https://www.godaddy.com/en-uk/help/deploy-my-cursor-or-claude-app-with-godaddy-nodejs-hosting-42908).

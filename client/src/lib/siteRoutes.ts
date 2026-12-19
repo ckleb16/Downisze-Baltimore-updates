@@ -12,9 +12,9 @@ export const SITE_ROUTES = [
   {
     path: "/",
     label: "Home",
-    title: "Downsize Baltimore | Clear Housing Guidance",
+    title: "Baltimore Downsizing & Aging in Place | Mary Lynch",
     description:
-      "Thoughtful Baltimore-area guidance for downsizing, aging in place, and planning what comes next with Mary Lynch.",
+      "Mary Lynch helps Baltimore-area families explore downsizing, aging in place, and senior living so they can make a clear plan for what comes next.",
   },
   {
     path: "/downsizing-services",

@@ -179,6 +179,7 @@ const MIGRATIONS = [
   "0003_sweet_the_initiative.sql",
   "0004_signup_lists.sql",
   "0005_insight_image_blob.sql",
+  "0006_restore_shirley_insight.sql",
 ] as const;
 
 function migrationSql(filename: string) {
